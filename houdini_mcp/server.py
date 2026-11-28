@@ -184,6 +184,12 @@ def add_parm(node: str, name: str, label: str | None = None, kind: str = 'int', 
     return _call('add_parm', node=node, name=name, label=label, kind=kind, default=default, menu_labels=menu_labels,
                  min=min, max=max, folder=folder, expression=expression, on_definition=on_definition, dry_run=dry_run)
 
+@mcp.tool()
+def remove_parm(node: str, name: str, on_definition: bool = False, dry_run: bool = False) -> dict:
+    """Remove a parameter (counterpart of add_parm). on_definition=True removes it from the node's HDA interface; else a
+    spare parm on the node. Refuses while expressions inside the asset still reference it. Backed up first."""
+    return _call('remove_parm', node=node, name=name, on_definition=on_definition, dry_run=dry_run)
+
 # ---------------------------------------------------------------- export / caches
 @mcp.tool()
 def usd_export(node: str, path: str, frame_range: list[float] | None = None, flatten: bool = True,

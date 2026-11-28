@@ -47,7 +47,7 @@ DEFAULT_CONFIG = {
     "synth_label_sop": ""                           # synth_render: SOP whose prims carry the labels (ground truth for repair)
 }
 # commands that change the scene (auto_save runs after these when they succeed and weren't a dry run)
-WRITE_CMDS = {'set_parms', 'create_node', 'connect', 'set_look', 'run_python', 'undo', 'redo', 'frame_camera', 'revert_hda', 'hda_edit', 'hda_save', 'add_parm'}
+WRITE_CMDS = {'set_parms', 'create_node', 'connect', 'set_look', 'run_python', 'undo', 'redo', 'frame_camera', 'revert_hda', 'hda_edit', 'hda_save', 'add_parm', 'remove_parm'}
 GUI_ONLY = 'needs the Houdini GUI (this listener is headless). Use quick_render / synth_render to see results instead.'
 CONFIG = dict(DEFAULT_CONFIG)
 OVERRIDES = {}          # applied on top of every config load (headless.py: auto_save off, saving rules)
@@ -1143,6 +1143,42 @@ def cmd_add_parm(node, name, label=None, kind='int', default=None, menu_labels=N
         if expression: n.parm(name).setExpression(expression)
     return {'added_spare': n.path() + '/' + name, 'expression': expression, 'backup': backup}
 
+def cmd_remove_parm(node, name, on_definition=False, dry_run=False):
+    """Remove a parameter this workflow added (the counterpart of add_parm). on_definition=True removes it from the
+    node's HDA interface (every instance), else a spare parm on the node. Refuses if any parm on the node or inside it
+    still references it in an expression. Backs up the scene (and the HDA library for on_definition) first."""
+    n = _node(node); _writable(n.path())
+    refs = []
+    for m in [n] + list(n.allSubChildren()):
+        for p in m.parms():
+            try: e = p.expression()
+            except hou.OperationFailed: continue
+            if m != n and ('../%s"' % name in e or "../%s'" % name in e): refs.append(p.path())
+    if on_definition:
+        d = n.type().definition()
+        if d is None: raise ValueError('%s is not an HDA instance' % node)
+        ptg = d.parmTemplateGroup()
+        if ptg.find(name) is None: return {'missing': name, 'on': d.nodeTypeName(), 'changed': False}
+        if refs: raise ValueError('still referenced by: %s (remove or relink those first)' % ', '.join(refs))
+        if dry_run: return {'dry_run': True, 'would_remove': name, 'from': d.nodeTypeName()}
+        import shutil
+        lib = d.libraryFilePath()
+        bdir = os.path.join(os.path.dirname(lib), 'backup'); os.makedirs(bdir, exist_ok=True)
+        stem, ext = os.path.splitext(os.path.basename(lib))
+        lib_backup = os.path.join(bdir, '%s_%s%s' % (stem, time.strftime('%Y%m%d_%H%M%S'), ext))
+        shutil.copy2(lib, lib_backup)
+        backup = _backup()
+        ptg.remove(name); d.setParmTemplateGroup(ptg)
+        return {'removed': name, 'from': d.nodeTypeName(), 'library_backup': lib_backup, 'backup': backup}
+    p = n.parm(name) or n.parmTuple(name)
+    if p is None: return {'missing': n.path() + '/' + name, 'changed': False}
+    if not p.isSpare(): raise ValueError('%s/%s is not a spare parm (use on_definition=True for HDA parms)' % (n.path(), name))
+    if dry_run: return {'dry_run': True, 'would_remove_spare': n.path() + '/' + name}
+    backup = _backup()
+    with hou.undos.group('MCP: remove_parm %s/%s' % (n.name(), name)):
+        n.removeSpareParmTuple(p.parmTemplate() if isinstance(p, hou.ParmTuple) else p.tuple().parmTemplate())
+    return {'removed_spare': n.path() + '/' + name, 'backup': backup}
+
 def _valid_ids(label_sop):
     """Unique (instance_id, semantic_id, parent_id) combinations on the label geometry: the ground truth the
     rendered ID layers are checked and repaired against (edge pixels can come out blended)."""
@@ -1226,6 +1262,7 @@ def _scene_metrics(label_sop, slope_parm=None):
             h['bell_x'] = {a: prim.attribValue(a) for a in BA}
         if s_ == 6 and has_sa and 'exact' not in h and prim.attribValue('stair_risers') > 0:
             h['exact'] = {a: prim.attribValue(a) for a in SA}
+            if g.findPrimAttrib('stair_entry') is not None: h['exact']['stair_entry'] = prim.attribValue('stair_entry')
         if s_ == 6 and len(pts) >= 3:
             try: n = prim.normal()
             except Exception: n = None
@@ -1247,6 +1284,8 @@ def _scene_metrics(label_sop, slope_parm=None):
                            'landing_y': round(base + x['stair_climb'], 4),                      # = door sill
                            'landing_top_y': round(base + x['stair_climb'] + 0.01, 4),           # modelled 1 cm proud
                            'landing_depth_m': round(x['stair_landing_d'], 3)}
+            if 'stair_entry' in x:     # entry type from the asset (Entry Type menu): added field, nothing renamed
+                e['stairs']['entry_type'] = ('street_step', 'raised_entry', 'tall_stoop')[min(max(int(x['stair_entry']), 0), 2)]
         elif len(levels) >= 2:
             risers = [b - a for a, b in zip(levels, levels[1:])]
             top = max(h['treads'], key=lambda t: t[0])
